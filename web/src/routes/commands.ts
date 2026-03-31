@@ -9,7 +9,7 @@ import { appendActivity } from '../lib/activity';
 export const commandsRoutes = new Hono();
 
 commandsRoutes.post('/', async (c) => {
-  const body = await c.req.json<{ command: string; [key: string]: unknown }>();
+  const body = await c.req.json() as { command: string; [key: string]: unknown };
   if (!body.command) {
     return c.json({ error: 'Missing command field' }, 400);
   }

@@ -18,6 +18,6 @@ preferencesRoutes.post('/', async (c) => {
   const prefs = savePreferences(body);
   broadcastJson({ type: 'preferences-updated', preferences: prefs });
   // Also write command so agents pick up the change
-  appendCommand({ command: 'preference-update', preferences: prefs });
+  appendCommand({ command: 'preference-update', preferences: prefs as unknown as Record<string, unknown> });
   return c.json({ ok: true, preferences: prefs });
 });
