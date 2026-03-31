@@ -3,7 +3,7 @@
  * Web server appends; agents poll and consume.
  */
 
-import { appendFileSync, readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
+import { appendFileSync, readFileSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const COMMANDS_PATH = join(process.cwd(), '..', '.radio', 'dj', 'commands.jsonl');
