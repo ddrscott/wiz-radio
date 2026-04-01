@@ -100,9 +100,13 @@ class StreamingPlayer:
 
     def _read_loop(self):
         """Background thread: read PCM from ffmpeg, apply volume, write to sounddevice."""
+        ffmpeg = self._ffmpeg
+        stream = self._stream
+        if ffmpeg is None or ffmpeg.stdout is None or stream is None:
+            return
         try:
             while True:
-                data = self._ffmpeg.stdout.read(self.PCM_CHUNK)
+                data = ffmpeg.stdout.read(self.PCM_CHUNK)
                 if not data:
                     break
 
@@ -111,7 +115,7 @@ class StreamingPlayer:
                 if vol < 1.0:
                     samples = (samples * vol).clip(-32768, 32767).astype(np.int16)
 
-                self._stream.write(samples.tobytes())
+                stream.write(samples.tobytes())
         except Exception:
             self._failed = True
         finally:
@@ -120,11 +124,12 @@ class StreamingPlayer:
 
     def feed(self, mp3_bytes: bytes):
         """Feed MP3 data into the ffmpeg decoder."""
-        if self._no_play or self._failed or self._ffmpeg is None:
+        ffmpeg = self._ffmpeg
+        if self._no_play or self._failed or ffmpeg is None or ffmpeg.stdin is None:
             return
         try:
-            self._ffmpeg.stdin.write(mp3_bytes)
-            self._ffmpeg.stdin.flush()
+            ffmpeg.stdin.write(mp3_bytes)
+            ffmpeg.stdin.flush()
         except BrokenPipeError:
             self._ffmpeg = None
 
@@ -133,9 +138,10 @@ class StreamingPlayer:
         if self._closed:
             return
         self._closed = True
-        if self._ffmpeg and self._ffmpeg.stdin:
+        ffmpeg = self._ffmpeg
+        if ffmpeg and ffmpeg.stdin:
             try:
-                self._ffmpeg.stdin.close()
+                ffmpeg.stdin.close()
             except Exception:
                 pass
         if self._reader_thread:
@@ -146,12 +152,14 @@ class StreamingPlayer:
 
     def terminate(self):
         """Kill everything immediately."""
-        if self._ffmpeg:
-            try:
-                self._ffmpeg.stdin.close()
-            except Exception:
-                pass
-            self._ffmpeg.terminate()
+        ffmpeg = self._ffmpeg
+        if ffmpeg:
+            if ffmpeg.stdin:
+                try:
+                    ffmpeg.stdin.close()
+                except Exception:
+                    pass
+            ffmpeg.terminate()
         if self._stream:
             try:
                 self._stream.abort()
