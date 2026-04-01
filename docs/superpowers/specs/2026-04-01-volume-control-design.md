@@ -11,22 +11,33 @@ Add real-time volume control to `wiz-radio` via arrow keys during playback. Up a
 
 `cli.py` pipes MP3 chunks from the MiniMax API to `ffplay`/`mpv` via subprocess stdin. There is no Python-level audio playback — the player is a black box. A `rich.Live` display updates every 0.5s showing download/playback status. A background thread drives the display loop.
 
-## Change: Replace subprocess player with `pygame.mixer`
+## Change: PCM pipeline with `sounddevice` and `ffmpeg` decoder
 
-**Why:** `pygame.mixer` provides `set_volume(0.0-1.0)` for instant volume changes and handles MP3 playback natively. This eliminates the need for `ffplay`/`mpv` as a dependency.
+**Why:** Preserves the existing streaming architecture. MP3 chunks are decoded to PCM via `ffmpeg` subprocess, volume-adjusted in Python, and played through `sounddevice` (PortAudio bindings). Playback starts as soon as enough data arrives — no waiting for full track downloads.
 
-**How:** Instead of piping audio chunks to a subprocess, write MP3 data to a temp file and play it through `pygame.mixer.music`. Volume is controlled via `pygame.mixer.music.set_volume()`.
+**How:** Replace the current `ffplay`/`mpv` subprocess player with a three-stage pipeline:
 
-### Playback approach
+1. **Decode:** Pipe MP3 chunks to `ffmpeg -f mp3 -i pipe:0 -f s16le -ar 44100 -ac 2 pipe:1` — this decodes MP3 to raw 16-bit signed PCM, stereo, 44.1kHz
+2. **Volume adjust:** Read decoded PCM from ffmpeg stdout, multiply int16 samples by volume gain (0.0-1.0), clamp to int16 range
+3. **Play:** Write adjusted PCM to a `sounddevice.RawOutputStream` (44100 Hz, 2 channels, int16)
 
-The current design streams MP3 chunks as they arrive from the API. `pygame.mixer.music` can play from files but not from arbitrary streaming pipes. The approach:
+### Streaming pipeline
 
-1. Continue buffering/writing MP3 chunks to disk files (this already happens)
-2. Once a track file is complete (or has enough data), queue it with `pygame.mixer.music.queue()` or `play()`
-3. Use `pygame.mixer.music.set_endevent()` to detect when a track finishes and start the next
-4. Volume is adjusted in real-time via `pygame.mixer.music.set_volume()`
+```
+API (MP3 hex chunks) → decode hex to bytes → pipe to ffmpeg stdin
+                                                    ↓
+sounddevice output ← volume multiply ← read PCM from ffmpeg stdout
+```
 
-**Trade-off:** This means playback starts after a track finishes downloading rather than streaming mid-download. The existing design already buffers 64KB before starting, and tracks are ~2-5 minutes each, so there will be a delay before the first track plays. This is acceptable — the download pipeline stays ahead of playback.
+The existing 64KB initial buffer is preserved — `ffmpeg` is started and `sounddevice` output stream opened once the buffer threshold is reached. MP3 chunks continue to flow through the pipeline as they arrive from the API. The `pipe_to_player` function is replaced with a function that writes MP3 bytes to the ffmpeg stdin pipe.
+
+A background thread reads decoded PCM from ffmpeg stdout, applies volume gain, and writes to the sounddevice stream. This keeps the main download loop non-blocking.
+
+### Dependencies
+
+- `sounddevice` — Python bindings for PortAudio, handles audio output
+- `numpy` — efficient PCM sample multiplication for volume (sounddevice already depends on numpy)
+- `ffmpeg` — already required (ffplay is the current player), used as decoder only
 
 ### Key input
 
@@ -45,8 +56,8 @@ The current design streams MP3 chunks as they arrive from the API. `pygame.mixer
 
 ## Files Changed
 
-- **Modify:** `src/wiz_radio/cli.py` — replace subprocess player with pygame.mixer, add key input thread, add volume display
-- **Modify:** `pyproject.toml` — add `pygame` dependency
+- **Modify:** `src/wiz_radio/cli.py` — replace subprocess player with ffmpeg+sounddevice pipeline, add key input thread, add volume display
+- **Modify:** `pyproject.toml` — add `sounddevice` and `numpy` dependencies
 
 ## Scope
 
