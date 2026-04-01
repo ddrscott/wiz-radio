@@ -1,15 +1,13 @@
 """
 Streaming audio generation from MiniMax API.
 
-Generates music, saves parameters and audio to disk, and plays via ffplay/mpv.
+Generates music, saves parameters and audio to disk, and plays with volume control.
 """
 import requests
 import os
 import sys
 import json
 import signal
-import subprocess
-import shutil
 import time
 import threading
 from pathlib import Path
@@ -19,6 +17,9 @@ from uuid_extensions import uuid7str
 import click
 from rich.console import Console
 from rich.live import Live
+
+from wiz_radio.player import StreamingPlayer
+from wiz_radio.keys import KeyListener
 
 console = Console(stderr=True)
 
@@ -181,17 +182,9 @@ def main(src: str | None, music: str | None, lyrics: str | None, dst: str, no_pl
     if src_name:
         dst_path = dst_path / src_name
 
-    # Find a player (will pipe via stdin)
-    # Note: NO -autoexit for ffplay - we want it to wait for more data, not exit
-    player_cmd = None
-    if not no_play:
-        if shutil.which("ffplay"):
-            player_cmd = ["ffplay", "-nodisp", "-infbuf", "-"]
-        elif shutil.which("mpv"):
-            player_cmd = ["mpv", "--no-video", "--no-terminal", "--cache=yes", "-"]
-        else:
-            console.print("[yellow]Warning:[/yellow] No audio player found (ffplay/mpv). Saving only.")
-            no_play = True
+    # Streaming player with volume control
+    player = StreamingPlayer(no_play=no_play)
+    key_listener = KeyListener(on_up=player.volume_up, on_down=player.volume_down)
 
     headers = {"Authorization": f"Bearer {api_key}"}
 
@@ -235,60 +228,6 @@ def main(src: str | None, music: str | None, lyrics: str | None, dst: str, no_pl
     # File state
     mp3_file = None
     mp3_path = None
-
-    # Single persistent player for continuous playback
-    player = None
-    player_failed = False
-
-    def start_player_if_ready():
-        """Start the player once we have enough buffered data."""
-        nonlocal player, player_failed, player_start_time, player_started, audio_buffer, total_bytes_piped
-        if no_play or player_failed or player_started:
-            return
-
-        # Wait for enough buffer before starting
-        if len(audio_buffer) < INITIAL_BUFFER_SIZE:
-            return
-
-        try:
-            player = subprocess.Popen(
-                player_cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            player_start_time = time.time()
-            player_started = True
-
-            # Flush the buffer to player
-            player.stdin.write(bytes(audio_buffer))
-            player.stdin.flush()
-            total_bytes_piped += len(audio_buffer)
-            audio_buffer = bytearray()  # Clear buffer
-        except Exception:
-            player_failed = True
-            player = None
-
-    def pipe_to_player(audio_bytes: bytes):
-        """Send audio data to player, buffering initially."""
-        nonlocal player, player_failed, total_bytes_piped, audio_buffer
-        if no_play or player_failed:
-            return
-
-        if not player_started:
-            # Still buffering
-            audio_buffer.extend(audio_bytes)
-            start_player_if_ready()
-        elif player is not None:
-            # Player running, pipe directly
-            try:
-                player.stdin.write(audio_bytes)
-                player.stdin.flush()
-                total_bytes_piped += len(audio_bytes)
-            except BrokenPipeError:
-                # Player died - don't set player_failed, try to continue
-                # The player might have exited, but we still have files
-                player = None
 
     def create_output_files():
         """Create output files on first successful chunk."""
@@ -371,8 +310,6 @@ def main(src: str | None, music: str | None, lyrics: str | None, dst: str, no_pl
         # Line 1: Playback status
         if no_play:
             line1 = "[dim]PLAYBACK DISABLED[/dim]"
-        elif player_failed:
-            line1 = "[red]PLAYER FAILED[/red]"
         elif not player_started and len(audio_buffer) > 0:
             buf_pct = min(100, int(100 * len(audio_buffer) / INITIAL_BUFFER_SIZE))
             line1 = f"[yellow]BUFFERING[/yellow] {buf_pct}%"
@@ -380,9 +317,11 @@ def main(src: str | None, music: str | None, lyrics: str | None, dst: str, no_pl
             pos_mins, pos_secs = divmod(int(play_pos), 60)
             dur_mins, dur_secs = divmod(int(play_dur), 60)
             play_file = get_track_filename(play_track)
-            line1 = f"[cyan]PLAYING[/cyan] {play_file} ({play_track}/{limit_str}) [{pos_mins}:{pos_secs:02d}/{dur_mins}:{dur_secs:02d}]"
+            vol = player.volume_percent
+            line1 = f"[cyan]PLAYING[/cyan] {play_file} ({play_track}/{limit_str}) [{pos_mins}:{pos_secs:02d}/{dur_mins}:{dur_secs:02d}] Vol: {vol}%"
         elif player_started:
-            line1 = "[cyan]PLAYING[/cyan]"
+            vol = player.volume_percent
+            line1 = f"[cyan]PLAYING[/cyan] Vol: {vol}%"
         else:
             line1 = "[dim]WAITING[/dim]"
 
@@ -480,17 +419,24 @@ def main(src: str | None, music: str | None, lyrics: str | None, dst: str, no_pl
                                         # Check for interrupt - stop player but continue download
                                         if interrupted and download_status == "streaming":
                                             download_status = "finishing"
-                                            if player and player.stdin:
-                                                player.stdin.close()
-                                                player = None
+                                            player.close()
 
                                         # Write to file
                                         mp3_file.write(audio_bytes)
                                         mp3_file.flush()
 
-                                        # Pipe to player (continuous stream)
+                                        # Feed to streaming player
                                         if not interrupted:
-                                            pipe_to_player(audio_bytes)
+                                            if not player_started:
+                                                audio_buffer.extend(audio_bytes)
+                                                if len(audio_buffer) >= INITIAL_BUFFER_SIZE:
+                                                    player.start()
+                                                    key_listener.start()
+                                                    player.feed(bytes(audio_buffer))
+                                                    audio_buffer = bytearray()
+                                                    player_started = True
+                                            else:
+                                                player.feed(audio_bytes)
 
                                         # Update live display
                                         live.update(make_status_display())
@@ -539,49 +485,27 @@ def main(src: str | None, music: str | None, lyrics: str | None, dst: str, no_pl
             live.update(make_status_display())
 
             # Flush any remaining buffer to player
-            if audio_buffer and player_started and player and player.stdin:
-                try:
-                    player.stdin.write(bytes(audio_buffer))
-                    player.stdin.flush()
-                except BrokenPipeError:
-                    pass
-            elif audio_buffer and not player_started and not no_play:
-                # Never reached buffer threshold, start player with what we have
-                try:
-                    player = subprocess.Popen(
-                        player_cmd,
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    player_start_time = time.time()
-                    player_started = True
-                    player.stdin.write(bytes(audio_buffer))
-                    player.stdin.flush()
-                except Exception:
-                    pass
+            if audio_buffer and not player_started and not no_play:
+                player.start()
+                key_listener.start()
+                player.feed(bytes(audio_buffer))
+                player_started = True
+            elif audio_buffer and player_started:
+                player.feed(bytes(audio_buffer))
 
-            # Close stdin to signal EOF to player
-            if player and player.stdin:
-                player.stdin.close()
-            if player:
-                try:
-                    # Keep updating display while waiting for playback
-                    while player.poll() is None:
-                        live.update(make_status_display())
-                        time.sleep(0.25)
-                except KeyboardInterrupt:
-                    player.terminate()
+            # Close input and wait for playback to finish
+            player.close()
+            try:
+                while player.is_playing:
+                    live.update(make_status_display())
+                    time.sleep(0.25)
+            except KeyboardInterrupt:
+                player.terminate()
 
     finally:
         stop_display.set()
-        if player:
-            if player.stdin:
-                try:
-                    player.stdin.close()
-                except:
-                    pass
-            player.terminate()
+        key_listener.stop()
+        player.terminate()
         signal.signal(signal.SIGINT, original_handler)
 
 
