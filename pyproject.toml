@@ -9,10 +9,17 @@ dependencies = [
     "rich",
     "click",
     "uuid7",
+    "fal-client",
+    "httpx",
+    "mistralai>=2.1.3",
+    "sounddevice",
+    "numpy",
 ]
 
 [project.scripts]
 wiz-radio = "wiz_radio.cli:main"
+wiz-podcast = "wiz_radio.podcast:main"
+wiz-dj = "wiz_radio.dj:main"
 
 [build-system]
 requires = ["hatchling"]
