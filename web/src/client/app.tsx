@@ -1,24 +1,27 @@
 /**
- * wiz-dj SPA
+ * wiz-dj SPA — Mobile-first single-column layout.
  *
- * Two-channel audio + chat interface.
- * Talk to the DJ like calling into a radio station.
- * Filler music always plays. Voice segments duck the filler.
+ * Player header (visualizer + controls) at top.
+ * Up Next chip strip below.
+ * Chat fills the rest.
+ * Settings behind gear icon.
  */
 
-import { render, useState, useEffect } from 'hono/jsx/dom';
-import { Queue } from './components/Queue';
+import { render, useState, useEffect, useRef } from 'hono/jsx/dom';
 import { Chat } from './components/Chat';
 import { ChatInput } from './components/ChatInput';
-import { Controls } from './components/Controls';
-import { ActivityFeed } from './components/ActivityFeed';
-import { AgentStatus } from './components/AgentStatus';
+import { Visualizer } from './components/Visualizer';
+import { UpNext } from './components/UpNext';
+import { type PlaylistTrack } from './components/Playlist';
 import { Preferences, type PreferencesData } from './components/Preferences';
 import { connect, onMessage, onBinary } from './lib/ws';
 import {
   initAudio, resetPlayback, handleAudioMessage,
   playFillerMp3, voiceDone,
   setVolume, getVolume,
+  setVoiceBoost, getVoiceBoost,
+  pauseAll, resumeAll,
+  playDvrAudio, stopDvrAudio,
 } from './lib/audio';
 
 interface ChatMessage {
@@ -26,27 +29,62 @@ interface ChatMessage {
   text: string;
   timestamp: string;
   speak?: boolean;
+  transcript?: string;
 }
 
+type PlaybackMode = 'live' | 'dvr' | 'paused';
+
 function App() {
-  const [queue, setQueue] = useState<any[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [fillerTrack, setFillerTrack] = useState('');
   const [status, setStatus] = useState('Connecting...');
-  const [volume, setVolumeState] = useState(getVolume());
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
+  const [volume, setVolumeState] = useState(() => {
+    try {
+      const saved = localStorage.getItem('wiz-dj-volume');
+      if (saved) { const v = parseFloat(saved); setVolume(v); return v; }
+    } catch {}
+    return getVolume();
+  });
+  const [speechVol, setSpeechVol] = useState(() => {
+    try {
+      const saved = localStorage.getItem('wiz-dj-speech-vol');
+      if (saved) { const v = parseFloat(saved); setVoiceBoost(v); return v; }
+    } catch {}
+    return getVoiceBoost();
+  });
   const [paused, setPaused] = useState(false);
   const [audioInited, setAudioInited] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
-  const [activityEvents, setActivityEvents] = useState<any[]>([]);
-  const [preferences, setPreferences] = useState<PreferencesData>({
-    musicCollection: 'shuffle',
-    newsTopics: ['ai', 'tech'],
-    newsIntervalMinutes: 60,
-    voice: 'Paul - Frustrated',
-    engine: 'voxtral',
-    bumpersEnabled: true,
+  const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
+  const [playlistIndex, setPlaylistIndex] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [preferences, setPreferences] = useState<PreferencesData>(() => {
+    try {
+      const saved = localStorage.getItem('wiz-dj-prefs');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return {
+      musicCollection: 'shuffle',
+      newsTopics: ['ai', 'tech'],
+      newsIntervalMinutes: 60,
+      voice: 'Paul - Frustrated',
+      engine: 'voxtral',
+      bumpersEnabled: true,
+    };
   });
   const [collections, setCollections] = useState<{ name: string; tracks: number }[]>([]);
+
+  // ── DVR state ──────────────────────────────────────
+  const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('live');
+  const [dvrChat, setDvrChat] = useState<ChatMessage[]>([]);
+  const liveChatRef = useRef<ChatMessage[]>([]);
+  const currentTrackRef = useRef('');
+
+  useEffect(() => {
+    if (playbackMode === 'live') {
+      liveChatRef.current = chatMessages;
+    }
+  }, [chatMessages, playbackMode]);
 
   useEffect(() => {
     connect();
@@ -54,38 +92,43 @@ function App() {
     const unsub1 = onMessage((msg: any) => {
       switch (msg.type) {
         case 'queue-updated':
-          setQueue(msg.queue || []);
           if (status === 'Connecting...') setStatus('Ready');
           break;
 
+        case 'playlist':
+          setPlaylistTracks(msg.tracks || []);
+          setPlaylistIndex(msg.currentIndex || 0);
+          break;
+
         case 'now-playing':
-          setStatus('Speaking');
+          setVoiceStatus(msg.item?.text ? `Speaking: ${msg.item.text}` : 'Speaking...');
           resetPlayback();
           break;
 
         case 'track-done':
           voiceDone();
-          setStatus(fillerTrack ? `Playing: ${fillerTrack}` : 'Ready');
+          setVoiceStatus(null);
           break;
 
         case 'filler':
-          setFillerTrack(msg.name);
-          setStatus(`Playing: ${msg.name}`);
-          playFillerMp3(msg.path, () => {
-            fetch('/api/playback/track-ended', { method: 'POST' });
-          });
+          currentTrackRef.current = msg.name;
+          setStatus(`${msg.name}`);
+          if (playbackMode === 'live') {
+            playFillerMp3(msg.path, () => {
+              fetch('/api/playback/track-ended', { method: 'POST' });
+            }, msg.seekOffset);
+          }
           break;
 
         case 'no-filler':
-          setStatus('No filler music found');
+          setStatus('No music found');
           break;
 
         case 'generating':
-          setStatus(msg.status || 'Preparing...');
+          setVoiceStatus(msg.status || 'Preparing...');
           break;
 
         case 'chat-thinking':
-          // DJ is thinking — show typing indicator
           setChatMessages(prev => {
             const last = prev[prev.length - 1];
             if (last?.role === 'dj' && last?.text === '...') return prev;
@@ -94,7 +137,6 @@ function App() {
           break;
 
         case 'chat-stream':
-          // Streaming DJ text — update the last DJ message
           setChatMessages(prev => {
             const copy = [...prev];
             const lastIdx = copy.length - 1;
@@ -106,14 +148,22 @@ function App() {
           break;
 
         case 'chat':
-          // Final DJ response — replace the streaming message
           setChatMessages(prev => {
             const copy = [...prev];
             const lastIdx = copy.length - 1;
-            if (lastIdx >= 0 && copy[lastIdx].role === 'dj') {
-              copy[lastIdx] = { role: 'dj', text: msg.text, timestamp: msg.timestamp, speak: msg.speak };
+            const entry: ChatMessage = {
+              role: msg.role,
+              text: msg.text,
+              timestamp: msg.timestamp,
+              speak: msg.speak,
+              transcript: msg.transcript,
+            };
+            if (lastIdx >= 0 && copy[lastIdx].role === 'dj' && copy[lastIdx].text === '...') {
+              copy[lastIdx] = entry;
+            } else if (lastIdx >= 0 && copy[lastIdx].role === 'dj' && !msg.transcript && !copy[lastIdx].transcript) {
+              copy[lastIdx] = entry;
             } else {
-              copy.push({ role: msg.role, text: msg.text, timestamp: msg.timestamp, speak: msg.speak });
+              copy.push(entry);
             }
             return copy;
           });
@@ -121,17 +171,13 @@ function App() {
 
         case 'paused':
           setPaused(msg.paused);
-          break;
-
-        case 'agent-activity':
-          setActivityEvents(prev => {
-            const updated = [msg, ...prev].slice(0, 50);
-            return updated;
-          });
+          if (msg.paused) pauseAll();
+          else resumeAll();
           break;
 
         case 'preferences-updated':
           setPreferences(msg.preferences);
+          try { localStorage.setItem('wiz-dj-prefs', JSON.stringify(msg.preferences)); } catch {}
           break;
 
         case 'error':
@@ -141,27 +187,20 @@ function App() {
     });
 
     const unsub2 = onBinary((data: ArrayBuffer) => {
-      handleAudioMessage(data);
+      if (playbackMode === 'live') {
+        handleAudioMessage(data);
+      }
     });
 
-    // Load chat history
+    // Load initial data
     fetch('/api/chat').then(r => r.json()).then(history => {
-      if (Array.isArray(history) && history.length) {
-        setChatMessages(history);
-      }
+      if (Array.isArray(history) && history.length) setChatMessages(history);
     }).catch(() => {});
 
-    // Load initial activity
-    fetch('/api/activity').then(r => r.json()).then(events => {
-      if (Array.isArray(events)) setActivityEvents(events);
-    }).catch(() => {});
-
-    // Load preferences
     fetch('/api/preferences').then(r => r.json()).then(prefs => {
       setPreferences(prefs);
     }).catch(() => {});
 
-    // Load collections
     fetch('/api/collections').then(r => r.json()).then(cols => {
       if (Array.isArray(cols)) setCollections(cols);
     }).catch(() => {});
@@ -169,15 +208,23 @@ function App() {
     return () => { unsub1(); unsub2(); };
   }, []);
 
-  // ── Actions ──────────────────────────────────────────
+  // ── DVR handlers ────────────────────────────────────
+  const handleGoLive = () => {
+    stopDvrAudio();
+    setPlaybackMode('live');
+    setChatMessages(liveChatRef.current || []);
+    setDvrChat([]);
+    fetch('/api/playback/current', { method: 'POST' });
+  };
 
+  // ── Actions ──────────────────────────────────────────
   const handleInit = () => {
     initAudio();
     setAudioInited(true);
+    fetch('/api/playback/current', { method: 'POST' });
   };
 
   const handleChat = async (message: string) => {
-    // Optimistically add caller message
     setChatMessages(prev => [...prev, {
       role: 'caller',
       text: message,
@@ -186,8 +233,6 @@ function App() {
     setChatBusy(true);
 
     try {
-      // Response comes via WebSocket (streaming + final).
-      // Just fire the request — no need to process the HTTP response.
       await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -203,11 +248,11 @@ function App() {
     setChatBusy(false);
   };
 
-  const handleRemove = async (index: number) => {
-    await fetch(`/api/queue/${index}`, { method: 'DELETE' });
-  };
-
   const handleSkip = () => {
+    if (playbackMode === 'dvr') {
+      handleGoLive();
+      return;
+    }
     fetch('/api/playback/skip', { method: 'POST' });
   };
 
@@ -218,17 +263,27 @@ function App() {
   const handleVolume = (v: number) => {
     setVolumeState(v);
     setVolume(v);
+    try { localStorage.setItem('wiz-dj-volume', String(v)); } catch {}
+  };
+
+  const handleSpeechVolume = (v: number) => {
+    setSpeechVol(v);
+    setVoiceBoost(v);
+    try { localStorage.setItem('wiz-dj-speech-vol', String(v)); } catch {}
   };
 
   const handleSavePrefs = async (partial: Partial<PreferencesData>) => {
     const updated = { ...preferences, ...partial };
     setPreferences(updated);
+    try { localStorage.setItem('wiz-dj-prefs', JSON.stringify(updated)); } catch {}
     await fetch('/api/preferences', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(partial),
     });
   };
+
+  const displayChat = playbackMode === 'dvr' && dvrChat.length > 0 ? dvrChat : chatMessages;
 
   // ── Render ───────────────────────────────────────────
 
@@ -248,47 +303,87 @@ function App() {
 
   return (
     <div class="app">
-      {/* Fixed top — logo + agent status + settings */}
-      <header class="header">
-        <h1>wiz-dj</h1>
-        <AgentStatus events={activityEvents} />
-        <Preferences
-          preferences={preferences}
-          collections={collections}
-          onSave={handleSavePrefs}
-        />
+      {/* ── Player Header ── */}
+      <header class="player-header">
+        <div class="player-header-top">
+          <Visualizer />
+          <div class="player-info">
+            <div class="player-track-name">{status}</div>
+            {voiceStatus && <div class="player-voice-status">{voiceStatus}</div>}
+          </div>
+          <div class="player-controls">
+            <button class="btn-control-sm" onClick={handlePause}>
+              {paused ? '\u25B6' : '\u275A\u275A'}
+            </button>
+            <button class="btn-control-sm" onClick={handleSkip}>
+              {'\u23ED'}
+            </button>
+            <button
+              class={`btn-gear ${settingsOpen ? 'btn-gear-active' : ''}`}
+              onClick={() => setSettingsOpen(!settingsOpen)}
+            >
+              {'\u2699'}
+            </button>
+          </div>
+        </div>
       </header>
 
-      {/* Scrollable middle: activity + chat + queue */}
-      <div class="scroll-area">
-        {activityEvents.length > 0 && (
-          <div class="activity-section">
-            <div class="section-header">Station Activity</div>
-            <ActivityFeed events={activityEvents} />
+      {/* ── Settings Drawer ── */}
+      {settingsOpen && (
+        <div class="settings-drawer">
+          <div class="settings-drawer-inner">
+            <div class="prefs-row">
+              <label class="prefs-label">Volume</label>
+              <input
+                type="range"
+                class="volume-slider-full"
+                min="0"
+                max="1"
+                step="0.05"
+                value={volume}
+                onInput={(e) => handleVolume(parseFloat((e.target as HTMLInputElement).value))}
+              />
+              <span class="volume-val">{Math.round(volume * 100)}%</span>
+            </div>
+            <div class="prefs-row">
+              <label class="prefs-label">Speech</label>
+              <input
+                type="range"
+                class="volume-slider-full"
+                min="0.5"
+                max="10"
+                step="0.5"
+                value={speechVol}
+                onInput={(e) => handleSpeechVolume(parseFloat((e.target as HTMLInputElement).value))}
+              />
+              <span class="volume-val">{speechVol.toFixed(1)}x</span>
+            </div>
+            <Preferences
+              preferences={preferences}
+              collections={collections}
+              onSave={handleSavePrefs}
+            />
           </div>
-        )}
-        <Chat messages={chatMessages} />
-        {queue.length > 0 && (
-          <div class="queue-section">
-            <div class="queue-panel-header">Up Next</div>
-            <Queue items={queue} onRemove={handleRemove} />
-          </div>
-        )}
-      </div>
-
-      {/* Fixed bottom: input + player + controls */}
-      <div class="bottom-bar">
-        <ChatInput onSend={handleChat} disabled={chatBusy} />
-        <div class="player-bar">
-          <span class="now-playing-text">{status}</span>
-          <Controls
-            volume={volume}
-            paused={paused}
-            onVolumeChange={handleVolume}
-            onSkip={handleSkip}
-            onPause={handlePause}
-          />
         </div>
+      )}
+
+      {/* ── Up Next Strip ── */}
+      <UpNext tracks={playlistTracks} />
+
+      {/* ── DVR Banner ── */}
+      {playbackMode === 'dvr' && (
+        <div class="dvr-banner">
+          Viewing timeline history
+          <button class="btn-go-live" onClick={handleGoLive}>Return to LIVE</button>
+        </div>
+      )}
+
+      {/* ── Chat ── */}
+      <div class="chat-area">
+        <Chat messages={displayChat} />
+      </div>
+      <div class="chat-input-bar">
+        <ChatInput onSend={handleChat} disabled={chatBusy} busy={chatBusy} />
       </div>
     </div>
   );

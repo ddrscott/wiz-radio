@@ -22,22 +22,9 @@ interface PreferencesProps {
 
 export function Preferences({ preferences, collections, onSave }: PreferencesProps) {
   const [topicsInput, setTopicsInput] = useState(preferences.newsTopics.join(', '));
-  const [open, setOpen] = useState(false);
-
-  if (!open) {
-    return (
-      <button class="btn-prefs-toggle" onClick={() => setOpen(true)}>
-        settings
-      </button>
-    );
-  }
 
   return (
     <div class="prefs-panel">
-      <div class="prefs-header">
-        <span>Settings</span>
-        <button class="btn-prefs-close" onClick={() => setOpen(false)}>x</button>
-      </div>
 
       <div class="prefs-row">
         <label class="prefs-label">Music</label>
@@ -86,13 +73,29 @@ export function Preferences({ preferences, collections, onSave }: PreferencesPro
       </div>
 
       <div class="prefs-row">
+        <label class="prefs-label">Engine</label>
+        <select
+          class="prefs-select"
+          value={preferences.engine}
+          onChange={(e) => onSave({ engine: (e.target as HTMLSelectElement).value })}
+        >
+          <option value="chatterbox">Chatterbox</option>
+          <option value="voxtral">Voxtral</option>
+          <option value="inworld">Inworld</option>
+          <option value="kokoro">Kokoro</option>
+          <option value="dia">Dia</option>
+          <option value="qwen">Qwen</option>
+        </select>
+      </div>
+
+      <div class="prefs-row">
         <label class="prefs-label">Voice</label>
         <input
           class="prefs-input"
           type="text"
           value={preferences.voice}
           onBlur={(e) => onSave({ voice: (e.target as HTMLInputElement).value })}
-          placeholder="Paul - Frustrated"
+          placeholder="gordon"
         />
       </div>
 
