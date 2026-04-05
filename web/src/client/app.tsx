@@ -55,6 +55,7 @@ function App() {
   const [paused, setPaused] = useState(false);
   const [audioInited, setAudioInited] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
+  const [djStatus, setDjStatus] = useState<string | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<PlaylistTrack[]>([]);
   const [playlistIndex, setPlaylistIndex] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -129,11 +130,16 @@ function App() {
           break;
 
         case 'chat-thinking':
+          setDjStatus('DJ is thinking...');
           setChatMessages(prev => {
             const last = prev[prev.length - 1];
             if (last?.role === 'dj' && last?.text === '...') return prev;
             return [...prev, { role: 'dj', text: '...', timestamp: new Date().toISOString() }];
           });
+          break;
+
+        case 'dj-status':
+          setDjStatus(msg.status || 'Working...');
           break;
 
         case 'chat-stream':
@@ -148,6 +154,7 @@ function App() {
           break;
 
         case 'chat':
+          setDjStatus(null);
           setChatMessages(prev => {
             const copy = [...prev];
             const lastIdx = copy.length - 1;
@@ -305,8 +312,10 @@ function App() {
     <div class="app">
       {/* ── Player Header ── */}
       <header class="player-header">
-        <div class="player-header-top">
+        <div class="player-viz-row">
           <Visualizer />
+        </div>
+        <div class="player-info-row">
           <div class="player-info">
             <div class="player-track-name">{status}</div>
             {voiceStatus && <div class="player-voice-status">{voiceStatus}</div>}
@@ -328,45 +337,6 @@ function App() {
         </div>
       </header>
 
-      {/* ── Settings Drawer ── */}
-      {settingsOpen && (
-        <div class="settings-drawer">
-          <div class="settings-drawer-inner">
-            <div class="prefs-row">
-              <label class="prefs-label">Volume</label>
-              <input
-                type="range"
-                class="volume-slider-full"
-                min="0"
-                max="1"
-                step="0.05"
-                value={volume}
-                onInput={(e) => handleVolume(parseFloat((e.target as HTMLInputElement).value))}
-              />
-              <span class="volume-val">{Math.round(volume * 100)}%</span>
-            </div>
-            <div class="prefs-row">
-              <label class="prefs-label">Speech</label>
-              <input
-                type="range"
-                class="volume-slider-full"
-                min="0.5"
-                max="10"
-                step="0.5"
-                value={speechVol}
-                onInput={(e) => handleSpeechVolume(parseFloat((e.target as HTMLInputElement).value))}
-              />
-              <span class="volume-val">{speechVol.toFixed(1)}x</span>
-            </div>
-            <Preferences
-              preferences={preferences}
-              collections={collections}
-              onSave={handleSavePrefs}
-            />
-          </div>
-        </div>
-      )}
-
       {/* ── Up Next Strip ── */}
       <UpNext tracks={playlistTracks} />
 
@@ -378,12 +348,53 @@ function App() {
         </div>
       )}
 
+      {/* ── Settings Drawer (floats over chat) ── */}
+      {settingsOpen && (
+        <div class="settings-overlay">
+          <div class="settings-drawer">
+            <div class="settings-drawer-inner">
+              <div class="prefs-row">
+                <label class="prefs-label">Volume</label>
+                <input
+                  type="range"
+                  class="volume-slider-full"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  value={volume}
+                  onInput={(e) => handleVolume(parseFloat((e.target as HTMLInputElement).value))}
+                />
+                <span class="volume-val">{Math.round(volume * 100)}%</span>
+              </div>
+              <div class="prefs-row">
+                <label class="prefs-label">Speech</label>
+                <input
+                  type="range"
+                  class="volume-slider-full"
+                  min="0.5"
+                  max="10"
+                  step="0.5"
+                  value={speechVol}
+                  onInput={(e) => handleSpeechVolume(parseFloat((e.target as HTMLInputElement).value))}
+                />
+                <span class="volume-val">{speechVol.toFixed(1)}x</span>
+              </div>
+              <Preferences
+                preferences={preferences}
+                collections={collections}
+                onSave={handleSavePrefs}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── Chat ── */}
       <div class="chat-area">
         <Chat messages={displayChat} />
       </div>
       <div class="chat-input-bar">
-        <ChatInput onSend={handleChat} disabled={chatBusy} busy={chatBusy} />
+        <ChatInput onSend={handleChat} disabled={chatBusy} busy={chatBusy} placeholder={djStatus} />
       </div>
     </div>
   );
